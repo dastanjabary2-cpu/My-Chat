@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mein Chat</title>
+<meta name="claude:search" content="Ein einfaches Chat-Fenster auf Deutsch. Man schreibt Nachrichten und sendet sie; sie erscheinen als Sprechblasen. Erster Schritt einer eigenen Chat-App.">
+<style>
+  :root { --hg:#eef3f1; --text:#14231f; --feld:#fff; --blase:#0b6e5f; --auf:#fff; color-scheme:light; box-sizing:border-box;
+    padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px); }
+  @media (prefers-color-scheme:dark) { :root:not([data-theme="light"]) { --hg:#10201c; --text:#e6f0ed; --feld:#1b302b; --blase:#5fd0b8; --auf:#06211b; color-scheme:dark; } }
+  :root[data-theme="dark"] { --hg:#10201c; --text:#e6f0ed; --feld:#1b302b; --blase:#5fd0b8; --auf:#06211b; color-scheme:dark; }
+  * { box-sizing:border-box; }
+  html, body { height:100%; margin:0; }
+  body { background:var(--hg); color:var(--text); font-family:system-ui,sans-serif; display:flex; flex-direction:column; max-width:600px; margin:0 auto; padding:12px; }
+  h1 { font-size:1.4rem; margin:0 0 8px; }
+  #verlauf { flex:1; overflow-y:auto; display:flex; flex-direction:column; gap:8px; }
+  .nachricht { align-self:flex-end; max-width:80%; background:var(--blase); color:var(--auf); padding:8px 14px; border-radius:18px 18px 4px 18px; overflow-wrap:anywhere; }
+  .zeile { display:flex; gap:8px; padding-top:8px; }
+  input, button { font:inherit; border:0; border-radius:22px; padding:10px 16px; }
+  input { flex:1; min-width:0; background:var(--feld); color:var(--text); }
+  button { background:var(--blase); color:var(--auf); cursor:pointer; }
+</style>
+</head>
+<body>
+  <h1>Mein Chat</h1>
+  <div id="verlauf" aria-live="polite"></div>
+  <div class="zeile">
+    <button id="plus" aria-label="Bild oder Video senden">＋</button>
+    <input type="file" id="datei" hidden accept="image/jpeg,image/png,image/gif,image/webp,video/mp4,video/quicktime,video/webm">
+    <input id="name" placeholder="Spitzname" aria-label="Spitzname" maxlength="20" style="flex:0 1 30%">
+    <input id="eingabe" placeholder="Nachricht schreiben" aria-label="Nachricht">
+    <button id="senden">Senden</button>
+  </div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+  const db = supabase.createClient("https://nebzkrijpllamjolckwd.supabase.co", "sb_publishable_Z6tLeirXZZIxGbewzot2gw_pnrCzf8w");
+  const verlauf = document.getElementById("verlauf");
+  const eingabe = document.getElementById("eingabe");
+  const gezeigt = new Set();
+
+  function zeigen(n) {
+    if (gezeigt.has(n.id)) return;       // nichts doppelt anzeigen
+    gezeigt.add(n.id);
+    const blase = document.createElement("div");
+    blase.className = "nachricht";
+    blase.textContent = n.name + ": " + n.text;
+    if (n.datei_url) {
+      const m = document.createElement(n.datei_typ === "video" ? "video" : "img");
+      m.src = n.datei_url;
+      m.style.cssText = "display:block;max-width:100%;max-height:300px;border-radius:10px;margin-top:6px";
+      if (n.datei_typ === "video") { m.controls = true; m.playsInline = true; m.preload = "metadata"; }
+      else m.alt = "Bild von " + n.name;
+      m.addEventListener(n.datei_typ === "video" ? "loadedmetadata" : "load", () => verlauf.scrollTop = verlauf.scrollHeight);
+      blase.appendChild(m);
+    }
+    verlauf.appendChild(blase);
+    verlauf.scrollTop = verlauf.scrollHeight;
+  }
+
+  const nameFeld = document.getElementById("name");
+  try { nameFeld.value = localStorage.getItem("name") || ""; } catch (e) {}
+  nameFeld.addEventListener("input", () => { try { localStorage.setItem("name", nameFeld.value); } catch (e) {} });
+
+  const plus = document.getElementById("plus");
+  const datei = document.getElementById("datei");
+  plus.addEventListener("click", () => datei.click());
+  datei.addEventListener("change", async () => {
+    const f = datei.files[0];
+    if (!f) return;
+    datei.value = "";
+    if (f.size > 20 * 1024 * 1024) return alert("Die Datei ist größer als 20 MB.");
+    plus.disabled = true;
+    plus.textContent = "…";
+    try {
+      const pfad = Date.now() + "-" + Math.random().toString(36).slice(2) + "." + f.name.split(".").pop().toLowerCase();
+      const hoch = await db.storage.from("medien").upload(pfad, f, { contentType: f.type });
+      if (hoch.error) return alert("Hochladen fehlgeschlagen: " + hoch.error.message);
+      const url = db.storage.from("medien").getPublicUrl(pfad).data.publicUrl;
+      const { data, error } = await db.from("nachrichten").insert({
+        text: "", name: nameFeld.value.trim() || "Gast",
+        datei_url: url, datei_typ: f.type.startsWith("video/") ? "video" : "bild"
+      }).select().single();
+      if (error) return alert("Senden fehlgeschlagen: " + error.message);
+      zeigen(data);
+    } finally {
+      plus.disabled = false;
+      plus.textContent = "＋";
+    }
+  });
+
+  async function laden() {
+    const { data, error } = await db.from("nachrichten").select().order("id", { ascending: false }).limit(100);
+    if (error) return alert("Laden fehlgeschlagen: " + error.message);
+    data.reverse().forEach(zeigen);
+  }
+
+  async function senden() {
+    const text = eingabe.value.trim();
+    if (text === "") return;
+    const { data, error } = await db.from("nachrichten").insert({ text, name: nameFeld.value.trim() || "Gast" }).select().single();
+    if (error) return alert("Senden fehlgeschlagen: " + error.message);
+    zeigen(data);
+    eingabe.value = "";
+  }
+
+  // neue Nachrichten von anderen sofort empfangen
+  db.channel("chat")
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: "nachrichten" }, p => zeigen(p.new))
+    .subscribe(status => { if (status === "SUBSCRIBED") laden(); });
+  laden();
+
+  document.getElementById("senden").addEventListener("click", senden);
+  eingabe.addEventListener("keydown", e => { if (e.key === "Enter") senden(); });
+  eingabe.maxLength = 500;
+</script>
+</body>
+</html>
